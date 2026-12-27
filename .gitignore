@@ -41,3 +41,9 @@ yarn-error.log*
 next-env.d.ts
 
 /app/generated/prisma
+
+# Local reports and capture artifacts
+/db.json
+/public/screenshots/
+!.env.example
+/smoke-output/

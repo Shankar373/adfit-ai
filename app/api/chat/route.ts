@@ -1,6 +1,9 @@
 import { NextRequest } from 'next/server';
 import { storage } from '@/lib/storage';
+import { guestOwner } from '@/lib/session';
+import { checkUsage, readBoundedJson } from '@/lib/request-guard';
 import Groq from 'groq-sdk';
+import { textModel } from '@/services/models';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,9 +13,11 @@ export async function POST(req: NextRequest) {
   const writer = writable.getWriter();
 
   try {
-    const { analysisId, chatId, message, model } = await req.json();
+    const ownerKey = await guestOwner();
+    checkUsage(ownerKey, 'chat', 10);
+    const { analysisId, chatId, message } = await readBoundedJson(req, 32_000) as Record<string, any>;
 
-    if (!analysisId || !chatId || !message) {
+    if (typeof analysisId !== "string" || typeof chatId !== "string" || typeof message !== "string" || !message.trim() || message.length > 4000) {
       return new Response(JSON.stringify({ error: 'Missing parameters' }), {
         status: 400,
         headers: { 'Content-Type': 'application/json' }
@@ -20,7 +25,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Load analysis context
-    const analysis = await storage.getAnalysis(analysisId);
+    const analysis = await storage.getAnalysis(analysisId, ownerKey);
     if (!analysis || !analysis.report) {
       return new Response(JSON.stringify({ error: 'Report not found' }), {
         status: 404,
@@ -33,7 +38,7 @@ export async function POST(req: NextRequest) {
     const messagesHistory = existingChats?.messages || [];
 
     // Save User message immediately
-    await storage.addChatMessage(analysisId, chatId, 'user', message);
+    await storage.addChatMessage(analysisId, chatId, 'user', message, ownerKey);
 
     const groqApiKey = process.env.GROQ_API_KEY;
 
@@ -41,20 +46,19 @@ export async function POST(req: NextRequest) {
       // Mock streaming response for Demo Mode
       (async () => {
         const mockResponses = [
-          `Regarding your landing page at **${analysis.landingPageUrl}**, the first issue to address is definitely the CTA alignment.\n\n`,
-          `Currently, your ad focuses on "free instant trial" while your page demands a sales demo call. `,
-          `To improve conversions, I recommend changing the H1 to match your ad headline and introducing a secondary CTA: **"Start 14-day free trial"** directly below the main "Book a Demo" button.\n\n`,
-          `This change will lower friction and capture self-serve users who would otherwise bounce. Let me know if you would like me to rewrite the hero section copy for this variation!`
+          'Demo mode: no live AI call was made. ',
+          'Review the extracted headline and call-to-action shown in the report. ',
+          'Configure a supported Groq API model for context-aware recommendations.'
         ];
 
         for (const chunk of mockResponses) {
-          writer.write(encoder.encode(chunk));
+          await writer.write(encoder.encode(chunk));
           await new Promise(r => setTimeout(r, 300));
         }
 
         // Save Assistant message to history
         const fullResponse = mockResponses.join('');
-        await storage.addChatMessage(analysisId, chatId, 'assistant', fullResponse);
+        await storage.addChatMessage(analysisId, chatId, 'assistant', fullResponse, ownerKey);
         writer.close();
       })();
 
@@ -108,7 +112,7 @@ Instructions:
     (async () => {
       try {
         const stream = await groq.chat.completions.create({
-          model: model || 'llama-3.3-70b-versatile',
+          model: textModel(),
           messages: [
             { role: 'system', content: systemPrompt },
             ...chatMessages as any
@@ -119,15 +123,15 @@ Instructions:
         for await (const chunk of stream) {
           const text = chunk.choices[0]?.delta?.content || '';
           fullAssistantResponse += text;
-          writer.write(encoder.encode(text));
+          await writer.write(encoder.encode(text));
         }
 
         // Save assistant reply
-        await storage.addChatMessage(analysisId, chatId, 'assistant', fullAssistantResponse);
+        await storage.addChatMessage(analysisId, chatId, 'assistant', fullAssistantResponse, ownerKey);
         writer.close();
       } catch (streamErr: any) {
         console.error('[Groq Chat Stream Error]:', streamErr);
-        writer.write(encoder.encode(`\n[Groq Stream Error: ${streamErr.message || String(streamErr)}]`));
+        await writer.write(encoder.encode('\n[AI response failed. Please retry.]'));
         writer.close();
       }
     })();
@@ -142,7 +146,7 @@ Instructions:
 
   } catch (err: any) {
     console.error('[API Chat] Error in Chat API:', err);
-    return new Response(JSON.stringify({ error: err.message || err }), {
+    return new Response(JSON.stringify({ error: 'Chat request could not be completed.' }), {
       status: 500,
       headers: { 'Content-Type': 'application/json' }
     });

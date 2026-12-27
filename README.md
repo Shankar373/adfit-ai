@@ -1,128 +1,66 @@
-# AdFit AI - Ad-to-Landing Page Fit Analyzer
+# AdFit AI — Ad-to-Landing-Page Fit Analyzer
 
-AdFit AI is a production-grade, AI-powered Conversion Rate Optimization (CRO) audit application. It helps growth teams, marketing managers, and agencies scan paid advertisement campaigns (copy or visual screenshots) against target landing pages to locate conversion leaks, score messaging alignment, calculate RICE priorities, and trigger automated A/B test experiments.
+AdFit AI is a portfolio prototype for conversion-rate optimization. It helps a marketer compare an advertisement and its destination page: paste ad copy or upload an ad image, enter a permitted website URL, optionally add a competitor, and obtain an alignment review with suggested copy improvements and A/B test ideas. It does not measure conversion lift, launch experiments or train AI models.
 
----
+## Architecture and flow
 
-## Architecture Diagram
-<img width="574" height="132" alt="image" src="https://github.com/user-attachments/assets/cca17ae2-af14-40f9-a259-ad8fa758e2ec" />
+`React/Next.js analysis form → POST /api/analyze (SSE) → safe HTML extraction → Groq analysis (text + optional vision) → validated report → local JSON or PostgreSQL → dashboard/report → PDF and contextual chat`
 
+- Next.js App Router, React, TypeScript.
+- Cheerio for bounded public HTML extraction. The optional local Playwright preview is for developer-controlled websites only; production uses bounded HTML extraction and does not promise browser screenshots or a complete rendered DOM.
+- Groq SDK for text and optional image analysis. Supported models are selected server-side through environment variables. Report fields are validated; the overall fit estimate is the rounded mean of the eight category scores, and the summary uses that same score. Priority is calculated from impact, confidence and effort (not a true RICE metric, since reach is not measured).
+- Prisma/PostgreSQL for persistent deployment; a local JSON file supports local prototypes only. Random HttpOnly guest sessions isolate reports, chat and exports. This is not account authentication or a multi-device login system. Old guest reports are not automatically claimed by new sessions.
+- PDF generated with pdf-lib. A/B plans are suggestions only.
 
----
+## Local setup
 
-## Key Features
+Prerequisites: Node.js 20.9+ (prefer a currently supported LTS), npm, optional PostgreSQL.
 
-1. **Two-Stage Scraper**: Spins up headless browser sandboxes with **Playwright** to load JS-dynamic pages, extract metas, headlines, CTAs, testimonials, guarantees, pricing models, and capture screenshots. Falls back to **Cheerio** for execution in serverless Vercel environments.
-2. **AI Llama Vision & Text OCR**: Directly integrates the official **Groq SDK** (no wrappers) to parse ad screenshots with `llama-3.2-11b-vision-preview`, extract visual hierarchy, brand colors, promotional offers, and measure alignment.
-3. **RICE-Prioritized Checklists**: Every identified conversion issue is auto-scored on Impact, Confidence, and Effort, sorting recommendations by highest RICE priority.
-4. **Interactive Bounding Box Overlays**: Displays Playwright/Vision screenshots in the UI and maps coordinates to absolute boxes. Hovering over a card highlights its location on the screenshot.
-5. **Interactive Report Copilot**: Chat directly with an AI assistant trained on the report context using `llama-3.3-70b-versatile` over SSE streams.
-6. **PDF Reports Exporter**: Server-side client-ready A4 PDF generator using **pdfkit** to format executive summaries, match details, problems, and copy rewrites.
-7. **Zero-Setup Developer Guest Mode**: Runs immediately out of the box using a local JSON file-based database (`db.json`) if no Postgres string is present.
-
----
-
-## Folder Structure
-
-```
-├── app/
-│   ├── api/
-│   │   ├── analyze/        # SSE streaming fit analyzer
-│   │   ├── chat/           # Inline context chat assistant
-│   │   ├── compare/        # Competitor comparison audits
-│   │   ├── export/         # A4 client PDF document generator
-│   │   ├── history/        # CRUD history endpoints
-│   │   └── rewrite/        # Copywriting rephrasing suggestions
-│   ├── dashboard/          # Performance metrics, list, search, duplicate
-│   ├── report/[id]/        # Visual report viewer, tab contents, chat drawer
-│   ├── globals.css         # Styling system & global print rules
-│   ├── layout.tsx          # Root theme provider
-│   └── page.tsx            # Product Landing Page
-├── components/
-│   └── CommandPalette.tsx  # Global Keyboard Shortcuts (Cmd+K)
-├── lib/
-│   └── storage.ts          # Unified hybrid storage engine (Prisma/JSON)
-├── prisma/
-│   └── schema.prisma       # Database design schema models
-├── services/
-│   ├── analyzer.ts         # Groq SDK orchestrator & mock fallback
-│   └── scraper.ts          # Playwright & Cheerio crawler
-└── __tests__/
-    └── storage.test.ts     # CRUD storage unit tests
+```sh
+npm ci
+cp .env.example .env
+npx prisma generate
+npm run dev
 ```
 
----
+Open http://localhost:3000. In `.env`, configure `ADFIT_ALLOWED_HOSTS` as an explicit comma-separated list of websites you own or trust and are permitted to fetch. The default is example.com. Only HTTPS is accepted. For local browser preview, opt in with `ADFIT_ENABLE_LOCAL_BROWSER=true` and run `npx playwright install chromium`. The production scraper does not run untrusted website JavaScript. Redirects must stay on configured hosts and HTML requests are size/time bounded.
 
-## Installation & Setup
+Set a valid `GROQ_API_KEY` for live text/vision inference. Without it the app creates a **labeled deterministic demo**, not a live AI result. Choose Load synthetic offline sample on the Analyze screen to test all core screens without fetching a website. Demo scores are illustrative. Check the provider's [supported models](https://console.groq.com/docs/models) and account permissions. No real credential belongs in Git.
 
-### Prerequisites
-- Node.js `v20` or higher
-- npm
+For PostgreSQL, set `DATABASE_URL` and use a fresh development database:
 
-### 1. Clone the project and install packages:
-```bash
-npm install
-```
-
-### 2. Download Playwright Browser Binary:
-```bash
-npx playwright install chromium
-```
-
-### 3. Setup Environment Variables:
-Copy `.env.example` to `.env` or edit the existing `.env` file at root level:
-```env
-# comment DATABASE_URL out to run in local JSON mode
-DATABASE_URL="postgresql://username:password@your-supabase-host:5432/postgres?schema=public"
-
-# AI Provider Access Keys
-GROQ_API_KEY="your-groq-key"
-```
-
-### 4. Database Setup (If using Supabase/PostgreSQL):
-Push models and compile the schema client:
-```bash
+```sh
 npx prisma db push
 npx prisma generate
 ```
 
-### 5. Running the Application:
-Start the Next.js development server:
-```bash
-npm run dev
-```
-Open `http://localhost:3000` to inspect.
+Do not run schema changes against a production database without a backup and migration review. The existing schema is unchanged by the guest isolation update.
 
----
+## Verification
 
-## Running Test Suites
-
-Execute unit test cases:
-```bash
-npm run test
-```
-To run the tests with coverage or GUI:
-```bash
-npx vitest
+```sh
+npm test
+npx tsc --noEmit
+npm run build
+npm start
 ```
 
----
+Tests use disposable local storage and synthetic data. They exercise save/read/delete/duplicate, separate sessions, URL restrictions, model-output validation, demo labeling, report API streaming and export. A production build or mock test alone does not prove real Groq access or cloud database availability.
 
-## Technical Decisions & Tradeoffs
+## Deployment
 
-### 1. Hybrid Storage Engine
-- **Decision**: Designed `lib/storage.ts` to switch dynamically between Prisma Client and a file-based JSON database depending on `process.env.DATABASE_URL`.
-- **Tradeoff**: Keeps the codebase slightly larger, but guarantees that developers and evaluators can boot up and test the application with full history preservation instantly without setting up databases or docker containers.
+Set `DATABASE_URL` for persistent reports on Vercel. Set `ADFIT_ALLOWED_HOSTS` to permitted public destinations; set the Groq key and supported model IDs only if live inference is desired. If running an internet-facing paid-key service, implement managed authentication and shared durable rate limiting, configure egress network controls, review data retention and add monitoring. The in-process request limiter is a prototype safeguard, not distributed abuse prevention. Public sharing, multi-device accounts, and real conversion experimentation are not implemented.
 
-### 2. HTML5 Coordinate Overlays vs. Server-Side Image Manipulation
-- **Decision**: Rather than using native canvas dependencies to draw boxes on screenshots server-side, the scraper coordinates are stored as percentages, and absolute position containers overlay the image in CSS.
-- **Tradeoff**: Saves substantial package bloat, prevents OS-specific native node-canvas compilation errors during dev setup, handles resizing/retina displays beautifully, and allows rich hover interactivity (hovering over recommendations glows corresponding screenshot regions).
+Keep `db.json`, captured screenshots and credentials private. Previously committed artifacts remain in Git history; review them separately before publishing or sharing that history.
 
----
+## Project demo
 
-## Production Deployment Checklist
+Use a non-sensitive permitted site. Show the form, streaming progress, resulting report, history, report chat and PDF. Explain the difference between static HTML extraction and local browser rendering. Never present the labeled demo as live inference. For an interview, describe the actual contributions and tests you performed, and distinguish automated assistance.
 
-1. Set `NODE_ENV=production`.
-2. Configure `DATABASE_URL` pointing to Supabase PostgreSQL connection string pooler.
-3. Configure `GROQ_API_KEY` for high-rate limit production inference.
-4. Set up Vercel serverless timeout limits (standard function limits are 10s on hobby, configure streaming or check connection endpoints).
+### UI/UX refresh (27 December 2026)
+
+The analysis form now validates required ad evidence and HTTPS URLs, displays inline image-upload errors, supports keyboard-accessible image selection and removal, and shows a character limit. Reports distinguish inaccessible or deleted reports from transient request failures and offer a retry. The dashboard and report header/tabs are more responsive, report links and icon actions are keyboard-accessible, and reduced-motion preferences are respected.
+
+For a zero-cost walkthrough, leave `GROQ_API_KEY` unset, start with `npm start -- -H 127.0.0.1` after building, choose **Load synthetic offline sample**, run analysis and explain the three processing stages. Review the labeled illustrative report, export a PDF and demonstrate saved reports. This is an offline fixture, not live AI. A real analysis requires configured Groq access, an allowed live URL, and appropriate storage settings.
+
+`scripts/smoke-demo.mjs` includes client-validation, mobile-width and report-isolation checks; run it with Playwright Chromium installed and the local app started. In this environment the production build, TypeScript, all 14 unit/integration tests and the production HTTP synthetic-analysis/report isolation checks passed. An actual headless Chromium browser smoke test also passed: missing-ad and HTTPS validations, invalid file handling, synthetic report flow, 390px mobile width without page overflow, assistant toggle, PDF download, separate-browser privacy, and saved dashboard. Desktop and mobile screenshots were visually inspected. No live provider call, remote deployment or main-branch push was performed in this refresh.

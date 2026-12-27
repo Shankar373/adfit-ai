@@ -74,7 +74,7 @@ export default function CommandPalette() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setIsOpen(false)}
-              className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm"
+              className="fixed inset-0 bg-black/30 backdrop-blur-sm"
             />
 
             {/* Modal Panel */}
@@ -83,7 +83,7 @@ export default function CommandPalette() {
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
               transition={{ duration: 0.15 }}
-              className="relative w-full max-w-lg glass-panel glow-indigo rounded-xl overflow-hidden flex flex-col max-h-[50vh]"
+              className="relative w-full max-w-lg glass-panel  rounded-lg overflow-hidden flex flex-col max-h-[50vh]"
             >
               {/* Search Bar */}
               <div className="flex items-center px-4 border-b border-slate-800/80 py-3 gap-3">
@@ -111,14 +111,14 @@ export default function CommandPalette() {
                     <div className="px-3 py-1 text-[10px] uppercase font-bold text-slate-500 tracking-wider">Quick Actions</div>
                     <button 
                       onClick={() => navigateTo('/analyze')}
-                      className="w-full flex items-center gap-3 px-3 py-2 text-sm text-slate-300 hover:text-white hover:bg-indigo-500/10 hover:border-l-2 hover:border-indigo-500 rounded text-left transition-colors"
+                      className="w-full flex items-center gap-3 px-3 py-2 text-sm text-slate-300 hover:text-slate-100 hover:bg-indigo-500/10 hover:border-l-2 hover:border-indigo-500 rounded text-left transition-colors"
                     >
                       <Plus className="w-4 h-4 text-slate-400" />
                       <span>Start New Analysis</span>
                     </button>
                     <button 
                       onClick={() => navigateTo('/dashboard')}
-                      className="w-full flex items-center gap-3 px-3 py-2 text-sm text-slate-300 hover:text-white hover:bg-indigo-500/10 hover:border-l-2 hover:border-indigo-500 rounded text-left transition-colors"
+                      className="w-full flex items-center gap-3 px-3 py-2 text-sm text-slate-300 hover:text-slate-100 hover:bg-indigo-500/10 hover:border-l-2 hover:border-indigo-500 rounded text-left transition-colors"
                     >
                       <BarChart3 className="w-4 h-4 text-slate-400" />
                       <span>Go to Dashboard</span>

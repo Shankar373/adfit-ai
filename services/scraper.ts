@@ -1,6 +1,5 @@
 import * as cheerio from 'cheerio';
-import fs from 'fs';
-import path from 'path';
+import { allowedUrl, fetchPublicHtml, validatedAddress } from './safe-url';
 
 export interface ScrapedData {
   title: string;
@@ -29,17 +28,7 @@ export interface ScrapedData {
 async function runCheerioScrape(url: string, warningMessage: string): Promise<ScrapedData> {
   console.log(`[Scraper] Executing Cheerio scrape for ${url}...`);
   try {
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-      }
-    });
-    
-    if (!response.ok) {
-      throw new Error(`HTTP error! Status: ${response.status}`);
-    }
-
-    const html = await response.text();
+    const html = await fetchPublicHtml(url);
     const $ = cheerio.load(html);
 
     const title = $('title').text() || '';
@@ -75,7 +64,7 @@ async function runCheerioScrape(url: string, warningMessage: string): Promise<Sc
       testimonials.push($(el).text().trim());
     });
 
-    const bodyText = $('body').text() || '';
+    const texts = (selector: string) => $(selector).map((_, el) => $(el).text().trim()).get().filter(Boolean).slice(0, 10).map(t => t.slice(0, 600));
 
     return {
       title: title.trim(),
@@ -85,17 +74,17 @@ async function runCheerioScrape(url: string, warningMessage: string): Promise<Sc
       heroText: heroText.trim(),
       ctas: ctas.filter(c => c.text),
       testimonials: testimonials.filter(Boolean).slice(0, 5),
-      faqs: [],
-      pricing: [],
+      faqs: $('details').map((_, el) => ({ question: $(el).find('summary').text().trim(), answer: $(el).text().trim().slice(0, 600) })).get().filter(x => x.question).slice(0, 10),
+      pricing: texts('[class*="price"], [class*="pricing"], [itemprop="price"]'),
       images: [],
       buttons: buttons.filter(Boolean).slice(0, 10),
       navigation: navigation.filter(Boolean),
       footer: footer.trim(),
-      trustBadges: [],
-      aboveFoldContent: bodyText.slice(0, 2000).trim(),
-      socialProof: [],
-      guarantees: [],
-      riskReversal: [],
+      trustBadges: texts('[class*="trust"], [class*="badge"]'),
+      aboveFoldContent: heroText.slice(0, 1500),
+      socialProof: texts('[class*="social-proof"], [class*="testimonial"]'),
+      guarantees: texts('[class*="guarantee"]'),
+      riskReversal: texts('[class*="refund"], [class*="guarantee"]'),
       screenshotPath: undefined,
       error: warningMessage
     };
@@ -108,7 +97,9 @@ async function runCheerioScrape(url: string, warningMessage: string): Promise<Sc
 export async function scrapeUrl(url: string, id: string): Promise<ScrapedData> {
   console.log(`[Scraper] Starting scrape for ${url} (ID: ${id})`);
   
-  const isVercel = !!process.env.VERCEL;
+  const safe = allowedUrl(url);
+  await validatedAddress(safe);
+  const isVercel = process.env.NODE_ENV === 'production' || !!process.env.VERCEL || process.env.ADFIT_ENABLE_LOCAL_BROWSER !== 'true';
 
   // On Vercel, skip Playwright entirely to prevent bundler reference errors
   if (isVercel) {
@@ -116,38 +107,27 @@ export async function scrapeUrl(url: string, id: string): Promise<ScrapedData> {
     return runCheerioScrape(url, 'Rendered using lightweight HTML scraper because browser automation was unavailable.');
   }
 
-  const publicDir = path.join(process.cwd(), 'public');
-  const screenshotDir = path.join(publicDir, 'screenshots');
-
-  // Ensure screenshot directory exists
-  try {
-    if (!fs.existsSync(screenshotDir)) {
-      fs.mkdirSync(screenshotDir, { recursive: true });
-    }
-  } catch (e) {
-    console.warn('[Scraper] Read-only directory structure detected. Screenshot storage skipped.');
-  }
-
-  const screenshotFilename = `screenshot-${id}.png`;
-  const relativeScreenshotPath = `/screenshots/${screenshotFilename}`;
-  const absoluteScreenshotPath = path.join(screenshotDir, screenshotFilename);
-
+  let browser: import('playwright').Browser | undefined;
   try {
     console.log('[Scraper] Attempting Playwright dynamic import...');
     // Dynamically import Playwright at runtime only (Local Dev Mode)
     const { chromium } = await import('playwright');
     
     console.log('[Scraper] Launching browser automation...');
-    const browser = await chromium.launch({
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox']
-    });
+    browser = await chromium.launch({headless:true});
     
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
       userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
     });
     
+    await context.route('**/*', async route => {
+      try {
+        const resource = allowedUrl(route.request().url());
+        await validatedAddress(resource);
+        await route.continue();
+      } catch { await route.abort(); }
+    });
     const page = await context.newPage();
     
     // Set timeout to 15s to keep it fast
@@ -155,12 +135,11 @@ export async function scrapeUrl(url: string, id: string): Promise<ScrapedData> {
     await page.waitForTimeout(1000);
     
     // Take screenshot of above-the-fold
+    let screenshotPath: string | undefined;
     try {
-      await page.screenshot({ path: absoluteScreenshotPath });
-      console.log(`[Scraper] Screenshot captured at ${absoluteScreenshotPath}`);
-    } catch (err) {
-      console.warn('[Scraper] Screenshot file write skipped (read-only filesystem).');
-    }
+      const image = await page.screenshot({ type: 'jpeg', quality: 70 });
+      if (image.length <= 1024 * 1024) screenshotPath = 'data:image/jpeg;base64,' + image.toString('base64');
+    } catch { console.warn('[Scraper] Screenshot capture skipped'); }
 
     // Evaluate and extract content
     const data = await page.evaluate(() => {
@@ -198,13 +177,12 @@ export async function scrapeUrl(url: string, id: string): Promise<ScrapedData> {
         testimonials.push(el.textContent?.trim() || '');
       });
 
-      const faqs: { question: string; answer: string }[] = [];
-      const trustBadges: string[] = [];
-      const aboveFoldContent = document.body.innerText.slice(0, 2000);
-
-      const socialProof: string[] = [];
-      const guarantees: string[] = [];
-      const riskReversal: string[] = [];
+      const faqs = Array.from(document.querySelectorAll("details")).map(el => ({question: el.querySelector("summary")?.textContent?.trim() || "", answer: el.textContent?.trim().slice(0,600) || ""})).filter(x=>x.question).slice(0,10);
+      const trustBadges = getTexts('[class*="trust"], [class*="badge"]').slice(0,10);
+      const aboveFoldContent = heroText.slice(0,1500);
+      const socialProof = getTexts('[class*="social-proof"], [class*="testimonial"]');
+      const guarantees = getTexts('[class*="guarantee"]');
+      const riskReversal = getTexts('[class*="refund"], [class*="guarantee"]');
 
       return {
         title,
@@ -215,7 +193,7 @@ export async function scrapeUrl(url: string, id: string): Promise<ScrapedData> {
         ctas,
         testimonials,
         faqs,
-        pricing: [],
+        pricing: getTexts('[class*="price"], [class*="pricing"], [itemprop="price"]').slice(0,10),
         images: [],
         buttons,
         navigation,
@@ -228,14 +206,13 @@ export async function scrapeUrl(url: string, id: string): Promise<ScrapedData> {
       };
     });
 
-    await browser.close();
-
-    return {
-      ...data,
-      screenshotPath: relativeScreenshotPath
-    };
+    return { ...data, screenshotPath };
   } catch (playwrightError: any) {
     console.warn('[Scraper] Local Playwright scrape failed, falling back to Cheerio...', playwrightError);
+    await browser?.close();
+    browser = undefined;
     return runCheerioScrape(url, 'Rendered using lightweight HTML scraper because browser automation was unavailable.');
+  } finally {
+    await browser?.close();
   }
 }

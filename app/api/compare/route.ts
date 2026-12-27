@@ -1,12 +1,17 @@
 import { NextRequest } from 'next/server';
 import { scrapeUrl } from '@/services/scraper';
 import Groq from 'groq-sdk';
+import { textModel } from '@/services/models';
+import { guestOwner } from '@/lib/session';
+import { checkUsage, readBoundedJson } from '@/lib/request-guard';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
-    const { landingPageUrl, competitorUrl } = await req.json();
+    const ownerKey = await guestOwner();
+    checkUsage(ownerKey, 'compare', 3);
+    const { landingPageUrl, competitorUrl } = await readBoundedJson(req, 32_000) as Record<string, any>;
 
     if (!landingPageUrl || !competitorUrl) {
       return new Response(JSON.stringify({ error: 'Missing URLs' }), {
@@ -36,15 +41,11 @@ export async function POST(req: NextRequest) {
     if (!groqApiKey) {
       // Mock comparison for Demo Mode
       const mockComparison = {
-        headline: `Competitor uses a Benefit-Led H1: "${competitorScraped.h1s[0] || 'Double Your Leads'}", while your page has: "${landingScraped.h1s[0] || 'Welcome to Our Product'}".`,
-        offer: 'Competitor highlights a free tier; your landing page offers no trial or free level.',
-        pricing: 'Competitor pricing starts at $29/mo; yours is unlisted (contact sales).',
-        trust: 'Competitor displays G2 badges; your page has no social proof.',
-        cta: 'Competitor has clear orange CTA buttons; yours are dark gray and low-contrast.',
-        positioning: 'Competitor positions as an accessible self-serve tool; you position as B2B enterprise.',
-        strengths: 'Clear pricing tier, trust badges, and shorter copy.',
-        weaknesses: 'Competitor page has low readability on small screens.',
-        recommendations: 'Add social proof logos above the fold and offer a 7-day trial tier.'
+        headline: 'Demo: ' + (competitorScraped.h1s.join(' | ') || 'No H1 extracted'),
+        offer: 'Not assessed', pricing: 'Not assessed', trust: 'Not assessed',
+        cta: competitorScraped.ctas.map(c=>c.text).join(' | ') || 'No CTA extracted',
+        positioning: 'Not assessed', strengths: 'Not assessed', weaknesses: 'Not assessed',
+        recommendations: 'Review extracted fields manually. No live AI inference.'
       };
 
       return new Response(JSON.stringify({ comparison: mockComparison }), {
@@ -86,7 +87,7 @@ Output ONLY a JSON block adhering to this structure:
 
     const groq = new Groq({ apiKey: groqApiKey });
     const response = await groq.chat.completions.create({
-      model: 'llama-3.3-70b-versatile',
+      model: textModel(),
       response_format: { type: 'json_object' },
       messages: [{ role: 'user', content: prompt }]
     });

@@ -1,12 +1,25 @@
 import { NextRequest } from 'next/server';
 import { storage } from '@/lib/storage';
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { guestOwner } from '@/lib/session';
+import { PDFDocument, rgb, StandardFonts, PDFPage, PDFPageDrawTextOptions, PDFFont } from 'pdf-lib';
 
 export const dynamic = 'force-dynamic';
 
+// Built-in standard fonts do not encode all Unicode. Preserve unsupported
+// characters as explicit codepoint markers, rather than failing the entire PDF.
+function pdfSafe(text: string, font: PDFFont): string {
+  return Array.from(text).map(char => {
+    if (char === '\n') return char;
+    try { font.encodeText(char); return char; }
+    catch { return '[U+' + char.codePointAt(0)!.toString(16).toUpperCase() + ']'; }
+  }).join('');
+}
+function drawText(page: PDFPage, text: string, options: PDFPageDrawTextOptions) {
+  page.drawText(options.font ? pdfSafe(text, options.font) : text, options);
+}
 // Text wrapping utility using actual font width metrics
 function wrapText(text: string, font: any, fontSize: number, maxWidth: number): string[] {
-  const paragraphs = text.split('\n');
+  const paragraphs = pdfSafe(text, font).split('\n');
   const lines: string[] = [];
 
   for (const paragraph of paragraphs) {
@@ -49,7 +62,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const data = await storage.getAnalysis(id);
+    const data = await storage.getAnalysis(id, await guestOwner());
     if (!data || !data.report) {
       return new Response(JSON.stringify({ error: 'Report not found' }), {
         status: 404,
@@ -87,22 +100,22 @@ export async function POST(req: NextRequest) {
       color: colorTitle
     });
 
-    page.drawText('AdFit AI', { x: 50, y: 810, size: 20, font: fontBold, color: rgb(1, 1, 1) });
-    page.drawText('AI-Powered Ad-to-Landing Page Fit Audit', { x: 140, y: 814, size: 10, font: fontRegular, color: rgb(0.8, 0.8, 0.8) });
+    drawText(page, 'AdFit AI', { x: 50, y: 810, size: 20, font: fontBold, color: rgb(1, 1, 1) });
+    drawText(page, 'AI-Powered Ad-to-Landing Page Fit Audit', { x: 140, y: 814, size: 10, font: fontRegular, color: rgb(0.8, 0.8, 0.8) });
 
     // Meta Section
-    page.drawText('AUDIT SUMMARY', { x: 50, y: 750, size: 12, font: fontBold, color: colorTitle });
-    page.drawText(`Target URL: ${landingPageUrl || 'N/A'}`, { x: 50, y: 730, size: 10, font: fontRegular, color: colorBody });
+    drawText(page, 'AUDIT SUMMARY', { x: 50, y: 750, size: 12, font: fontBold, color: colorTitle });
+    drawText(page, `Target URL: ${landingPageUrl || 'N/A'}`, { x: 50, y: 730, size: 10, font: fontRegular, color: colorBody });
     
     const dateStr = createdAt ? new Date(createdAt).toLocaleDateString() : new Date().toLocaleDateString();
-    page.drawText(`Created on: ${dateStr}`, { x: 50, y: 715, size: 10, font: fontRegular, color: colorBody });
+    drawText(page, `Created on: ${dateStr}`, { x: 50, y: 715, size: 10, font: fontRegular, color: colorBody });
     
     const scoreVal = report.score || 0;
     const confidenceVal = report.confidence || 'Medium';
-    page.drawText(`Overall Fit Score: ${scoreVal}/100 (${confidenceVal} Confidence)`, { x: 50, y: 700, size: 10, font: fontRegular, color: colorBody });
+    drawText(page, `Overall Fit Score: ${scoreVal}/100 (${confidenceVal} Confidence)`, { x: 50, y: 700, size: 10, font: fontRegular, color: colorBody });
 
     if (competitorUrl) {
-      page.drawText(`Competitor URL: ${competitorUrl}`, { x: 50, y: 685, size: 10, font: fontRegular, color: colorBody });
+      drawText(page, `Competitor URL: ${competitorUrl}`, { x: 50, y: 685, size: 10, font: fontRegular, color: colorBody });
     }
 
     y = competitorUrl ? 665 : 680;
@@ -115,7 +128,7 @@ export async function POST(req: NextRequest) {
 
     // Category Scores
     y -= 25;
-    page.drawText('CATEGORY ALIGNMENT SCORES', { x: 50, y, size: 12, font: fontBold, color: colorTitle });
+    drawText(page, 'CATEGORY ALIGNMENT SCORES', { x: 50, y, size: 12, font: fontBold, color: colorTitle });
     
     const details = report.details || {};
     const categories = [
@@ -135,7 +148,7 @@ export async function POST(req: NextRequest) {
       const colX = isLeft ? 50 : 310;
       
       // Category Text
-      page.drawText(`${cat.label}: ${cat.val}/100`, { x: colX, y, size: 9, font: fontRegular, color: colorMuted });
+      drawText(page, `${cat.label}: ${cat.val}/100`, { x: colX, y, size: 9, font: fontRegular, color: colorMuted });
       
       // Progress Bar Backtrack
       page.drawRectangle({
@@ -173,7 +186,7 @@ export async function POST(req: NextRequest) {
 
     // Executive Summary
     y -= 25;
-    page.drawText('MARKETING EXECUTIVE SUMMARY', { x: 50, y, size: 12, font: fontBold, color: colorTitle });
+    drawText(page, 'MARKETING EXECUTIVE SUMMARY', { x: 50, y, size: 12, font: fontBold, color: colorTitle });
     
     const cleanSummary = (report.summary || '')
       .replace(/#+\s+/g, '') // remove markdown titles
@@ -189,7 +202,7 @@ export async function POST(req: NextRequest) {
         y = 780;
       }
       if (sLine !== '') {
-        page.drawText(sLine, { x: 50, y, size: 9, font: fontRegular, color: colorBody });
+        drawText(page, sLine, { x: 50, y, size: 9, font: fontRegular, color: colorBody });
       }
       y -= 13;
     }
@@ -200,7 +213,7 @@ export async function POST(req: NextRequest) {
       page = pdfDoc.addPage([595.28, 841.89]);
       y = 780;
       
-      page.drawText('RICE-PRIORITIZED OPTIMIZATION CHECKLIST', { x: 50, y, size: 14, font: fontBold, color: colorTitle });
+      drawText(page, 'RICE-PRIORITIZED OPTIMIZATION CHECKLIST', { x: 50, y, size: 14, font: fontBold, color: colorTitle });
       y -= 25;
 
       problemsList.forEach((p, idx) => {
@@ -209,11 +222,11 @@ export async function POST(req: NextRequest) {
           y = 780;
         }
 
-        page.drawText(`${idx + 1}. ${p.problem || 'Conversion Leak'}`, { x: 50, y, size: 10, font: fontBold, color: colorTitle });
+        drawText(page, `${idx + 1}. ${p.problem || 'Conversion Leak'}`, { x: 50, y, size: 10, font: fontBold, color: colorTitle });
         y -= 14;
 
         const infoText = `Priority: ${p.priority || 'Medium'} | RICE Score: ${p.riceScore || 0} (Impact: ${p.impact || 0}, Effort: ${p.effort || 0})`;
-        page.drawText(infoText, { x: 50, y, size: 8, font: fontRegular, color: colorMuted });
+        drawText(page, infoText, { x: 50, y, size: 8, font: fontRegular, color: colorMuted });
         y -= 15;
 
         // Wrapped detail fields
@@ -232,7 +245,7 @@ export async function POST(req: NextRequest) {
               page = pdfDoc.addPage([595.28, 841.89]);
               y = 780;
             }
-            page.drawText(line, { x: 55, y, size: 8.5, font: fontRegular, color: colorBody });
+            drawText(page, line, { x: 55, y, size: 8.5, font: fontRegular, color: colorBody });
             y -= 12;
           }
         });
@@ -253,7 +266,7 @@ export async function POST(req: NextRequest) {
     page = pdfDoc.addPage([595.28, 841.89]);
     y = 780;
 
-    page.drawText('AI COPYWRITER RECOMMENDATIONS', { x: 50, y, size: 14, font: fontBold, color: colorTitle });
+    drawText(page, 'AI COPYWRITER RECOMMENDATIONS', { x: 50, y, size: 14, font: fontBold, color: colorTitle });
     y -= 25;
 
     const copyList = [
@@ -272,7 +285,7 @@ export async function POST(req: NextRequest) {
         y = 780;
       }
 
-      page.drawText(c.title, { x: 50, y, size: 10, font: fontBold, color: colorTitle });
+      drawText(page, c.title, { x: 50, y, size: 10, font: fontBold, color: colorTitle });
       y -= 14;
 
       const formattedVal = `"${c.val}"`;
@@ -282,7 +295,7 @@ export async function POST(req: NextRequest) {
           page = pdfDoc.addPage([595.28, 841.89]);
           y = 780;
         }
-        page.drawText(line, { x: 60, y, size: 9, font: fontOblique, color: colorBody });
+        drawText(page, line, { x: 60, y, size: 9, font: fontOblique, color: colorBody });
         y -= 12;
       }
       y -= 14;
@@ -298,7 +311,7 @@ export async function POST(req: NextRequest) {
         y -= 10;
       }
 
-      page.drawText('RECOMMENDED A/B TESTING EXPERIMENTS', { x: 50, y, size: 12, font: fontBold, color: colorTitle });
+      drawText(page, 'RECOMMENDED A/B TESTING EXPERIMENTS', { x: 50, y, size: 12, font: fontBold, color: colorTitle });
       y -= 22;
 
       safeExperiments.forEach((exp, idx) => {
@@ -307,14 +320,14 @@ export async function POST(req: NextRequest) {
           y = 780;
         }
 
-        page.drawText(`Experiment ${idx + 1}: ${exp.hypothesis || 'CRO Hypothesis'}`, { x: 50, y, size: 9.5, font: fontBold, color: colorTitle });
+        drawText(page, `Experiment ${idx + 1}: ${exp.hypothesis || 'CRO Hypothesis'}`, { x: 50, y, size: 9.5, font: fontBold, color: colorTitle });
         y -= 14;
 
-        page.drawText(`Variant A (Control): ${exp.variantA || 'Current layout'}`, { x: 60, y, size: 8.5, font: fontRegular, color: colorBody });
+        drawText(page, `Variant A (Control): ${exp.variantA || 'Current layout'}`, { x: 60, y, size: 8.5, font: fontRegular, color: colorBody });
         y -= 12;
-        page.drawText(`Variant B (Challenger): ${exp.variantB || 'Optimized layout'}`, { x: 60, y, size: 8.5, font: fontBold, color: rgb(99/255, 102/255, 241/255) }); // Indigo color
+        drawText(page, `Variant B (Challenger): ${exp.variantB || 'Optimized layout'}`, { x: 60, y, size: 8.5, font: fontBold, color: rgb(99/255, 102/255, 241/255) }); // Indigo color
         y -= 12;
-        page.drawText(`Success Metric: ${exp.metric || 'Conversion Rate'} | Duration: ${exp.duration || '7 days'}`, { x: 60, y, size: 8.5, font: fontRegular, color: colorMuted });
+        drawText(page, `Success Metric: ${exp.metric || 'Conversion Rate'} | Duration: ${exp.duration || '7 days'}`, { x: 60, y, size: 8.5, font: fontRegular, color: colorMuted });
         y -= 18;
       });
     }

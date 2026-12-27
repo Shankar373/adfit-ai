@@ -1,9 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { storage, LocalAnalysis } from '../lib/storage';
+import type { LocalAnalysis } from '../lib/storage';
+import { vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adfit-test-'));
+const dbPath = path.join(tempDir, 'db.json');
+vi.stubEnv('ADFIT_LOCAL_DB_PATH', dbPath);
+vi.stubEnv('DATABASE_URL', '');
+const { storage } = await import('../lib/storage');
 
-const dbPath = path.join(process.cwd(), 'db.json');
+
 
 describe('Hybrid Storage Engine Tests', () => {
   // Save original database file content if it exists
@@ -151,5 +158,18 @@ describe('Hybrid Storage Engine Tests', () => {
     await storage.deleteAnalysis('id-delete-me');
     check = await storage.getAnalysis('id-delete-me');
     expect(check).toBeNull();
+  });
+
+  it('keeps two guest sessions isolated through reads, duplication and deletion', async () => {
+    const one: LocalAnalysis = { id: 'a', ownerKey: 'owner-a', landingPageUrl: 'https://example.com', createdAt: new Date().toISOString(), experiments: [], chats: [] };
+    const two: LocalAnalysis = { ...one, id: 'b', ownerKey: 'owner-b' };
+    await storage.saveAnalysis(one);
+    await storage.saveAnalysis(two);
+    expect((await storage.getAnalyses('owner-a')).map(a => a.id)).toEqual(['a']);
+    expect(await storage.getAnalysis('b', 'owner-a')).toBeNull();
+    expect(await storage.duplicateAnalysis('b','c','owner-a')).toBeNull();
+    await storage.deleteAnalysis('b','owner-a');
+    expect(await storage.getAnalysis('b','owner-b')).not.toBeNull();
+    await expect(storage.addChatMessage('b','chat','user','hello','owner-a')).rejects.toThrow('Report not found');
   });
 });

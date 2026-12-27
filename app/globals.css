@@ -1,16 +1,15 @@
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&display=swap');
 @import "tailwindcss";
 
 :root {
-  --background: #020617; /* slate-950 */
-  --foreground: #f8fafc; /* slate-50 */
-  --card-background: rgba(15, 23, 42, 0.65); /* slate-900 with opacity */
-  --card-border: rgba(51, 65, 85, 0.5); /* slate-700 with opacity */
-  --accent: #6366f1; /* indigo-500 */
+  --background: #f5f8fa; /* slate-950 */
+  --foreground: #182c35; /* slate-50 */
+  --card-background: #ffffff; /* slate-900 with opacity */
+  --card-border: #d7e2e6; /* slate-700 with opacity */
+  --accent: #157a70; /* indigo-500 */
   --accent-foreground: #ffffff;
   
-  --font-sans: 'Plus Jakarta Sans', sans-serif;
-  --font-heading: 'Outfit', sans-serif;
+  --font-sans: Arial, Helvetica, sans-serif;
+  --font-heading: Arial, Helvetica, sans-serif;
 }
 
 body {
@@ -22,37 +21,45 @@ body {
 
 h1, h2, h3, h4, h5, h6 {
   font-family: var(--font-heading);
-  letter-spacing: -0.025em;
+  letter-spacing: normal;
 }
 
-/* Custom premium styling classes */
+/* Simple, flat cards for the application screens. */
 .glass-panel {
   background: var(--card-background);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--card-border);
-  box-shadow: 0 4px 30px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 1px 2px rgba(22, 43, 57, 0.04);
 }
-
-.glow-indigo {
-  box-shadow: 0 0 40px -10px rgba(99, 102, 241, 0.25);
+.glow-indigo, .glow-emerald { box-shadow: none; }
+.animate-glow { animation: none; }
+button, a, input, textarea {
+  outline-offset: 3px;
 }
-
-.glow-emerald {
-  box-shadow: 0 0 40px -10px rgba(16, 185, 129, 0.2);
+button:focus-visible, a:focus-visible {
+  outline: 2px solid #13796e;
 }
-
-.animate-glow {
-  animation: glowPulse 6s infinite alternate;
-}
-
-@keyframes glowPulse {
-  0% {
-    box-shadow: 0 0 30px -10px rgba(99, 102, 241, 0.2);
-  }
-  100% {
-    box-shadow: 0 0 50px -5px rgba(99, 102, 241, 0.45);
-  }
+@theme {
+  --color-slate-950: #f5f8fa;
+  --color-slate-900: #ffffff;
+  --color-slate-800: #eaf0f2;
+  --color-slate-700: #d7e2e6;
+  --color-slate-600: #61747e;
+  --color-slate-500: #506570;
+  --color-slate-400: #506570;
+  --color-slate-300: #364e5a;
+  --color-slate-200: #25404c;
+  --color-slate-100: #182c35;
+  --color-slate-50: #182c35;
+  --color-emerald-400: #047857;
+  --color-amber-400: #92400e;
+  --color-red-400: #b91c1c;
+  --color-red-300: #991b1b;
+  --color-cyan-400: #0e7490;
+  --color-indigo-700: #12584e;
+  --color-indigo-600: #116b61;
+  --color-indigo-500: #137b6f;
+  --color-indigo-400: #107568;
+  --color-indigo-300: #0f6a60;
 }
 
 /* Scrollbars */
@@ -62,16 +69,16 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 ::-webkit-scrollbar-track {
-  background: #020617;
+  background: #f5f8fa;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: #cbd5dc;
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: #9ca9b1;
 }
 
 /* Print view custom template */
@@ -87,3 +94,7 @@ h1, h2, h3, h4, h5, h6 {
     page-break-before: always;
   }
 }
+
+/* Keyboard navigation and reduced-motion support. */
+input:focus-visible, textarea:focus-visible { outline: 2px solid #13796e; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }

@@ -11,14 +11,19 @@ if (isDbConfigured) {
     prisma = new PrismaClient();
   } catch (err) {
     console.error('[Storage] Failed to initialize Prisma Client:', err);
+    throw new Error('Database initialization failed');
   }
 }
 
-const LOCAL_DB_PATH = path.join(process.cwd(), 'db.json');
+if (process.env.VERCEL && !isDbConfigured) { console.warn('[Storage] PostgreSQL required for deployed report persistence'); }
+function requireLocalStorage() { if (process.env.VERCEL) throw new Error('Configure DATABASE_URL for persistent reports on Vercel.'); }
+
+const LOCAL_DB_PATH = process.env.ADFIT_LOCAL_DB_PATH || path.join(/* turbopackIgnore: true */ process.cwd(), 'db.json');
 
 // Interface types
 export interface LocalAnalysis {
   id: string;
+  ownerKey?: string;
   adCopy?: string;
   screenshotUrl?: string;
   landingPageUrl: string;
@@ -97,6 +102,7 @@ let memoryDb: LocalAnalysis[] = [];
 let hasLoadedMemory = false;
 
 function readLocalDb(): LocalAnalysis[] {
+  requireLocalStorage();
   if (memoryDb.length > 0) {
     return memoryDb;
   }
@@ -124,20 +130,25 @@ function readLocalDb(): LocalAnalysis[] {
 }
 
 function writeLocalDb(data: LocalAnalysis[]) {
-  memoryDb = data;
+  requireLocalStorage();
   try {
-    fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(data, null, 2));
+    const temp = LOCAL_DB_PATH + '.tmp';
+    fs.writeFileSync(temp, JSON.stringify(data, null, 2), {mode:0o600});
+    fs.renameSync(temp, LOCAL_DB_PATH);
   } catch (e) {
-    console.warn('[Storage] Write failed (probably serverless read-only filesystem). Saving in-memory only.', e);
+    if (process.env.NODE_ENV === 'production') throw new Error('Persistent storage unavailable');
+    console.warn('[Storage] Write failed; local session is in memory only.', e);
   }
+  memoryDb = data;
 }
 
 // Unified Storage API
 export const storage = {
-  async getAnalyses(): Promise<LocalAnalysis[]> {
+  async getAnalyses(ownerKey?: string): Promise<LocalAnalysis[]> {
     if (prisma && isDbConfigured) {
       try {
         const dbAnalyses = await prisma.analysis.findMany({
+          where: ownerKey ? { userId: ownerKey } : undefined,
           orderBy: { createdAt: 'desc' },
           include: {
             report: true,
@@ -151,6 +162,7 @@ export const storage = {
 
         return dbAnalyses.map(a => ({
           id: a.id,
+          ownerKey: a.userId || undefined,
           adCopy: a.adCopy || undefined,
           screenshotUrl: a.screenshotUrl || undefined,
           landingPageUrl: a.landingPageUrl,
@@ -183,17 +195,18 @@ export const storage = {
           }))
         }));
       } catch (err) {
-        console.error('[Storage] Database query failed, falling back to local file:', err);
+        console.error('[Storage] Database query failed, operation failed:', err);
+        throw new Error('Database operation failed');
       }
     }
-    return readLocalDb();
+    return readLocalDb().filter(a => !ownerKey || a.ownerKey === ownerKey);
   },
 
-  async getAnalysis(id: string): Promise<LocalAnalysis | null> {
+  async getAnalysis(id: string, ownerKey?: string): Promise<LocalAnalysis | null> {
     if (prisma && isDbConfigured) {
       try {
-        const a = await prisma.analysis.findUnique({
-          where: { id },
+        const a = await prisma.analysis.findFirst({
+          where: { id, ...(ownerKey ? { userId: ownerKey } : {}) },
           include: {
             report: true,
             competitor: true,
@@ -206,6 +219,7 @@ export const storage = {
         if (a) {
           return {
             id: a.id,
+            ownerKey: a.userId || undefined,
             adCopy: a.adCopy || undefined,
             screenshotUrl: a.screenshotUrl || undefined,
             landingPageUrl: a.landingPageUrl,
@@ -239,21 +253,31 @@ export const storage = {
           };
         }
       } catch (err) {
-        console.error(`[Storage] Failed to retrieve analysis ${id} from DB, falling back to local file:`, err);
+        console.error(`[Storage] Failed to retrieve analysis ${id} from DB, operation failed:`, err);
+        throw new Error('Database operation failed');
       }
+      return null;
     }
     const local = readLocalDb();
-    return local.find(a => a.id === id) || null;
+    return local.find(a => a.id === id && (!ownerKey || a.ownerKey === ownerKey)) || null;
   },
 
   async saveAnalysis(analysis: LocalAnalysis): Promise<void> {
     if (prisma && isDbConfigured) {
       try {
+        await prisma.$transaction(async tx => {
+        // Reuse the existing optional User relation without a schema migration.
+        if (analysis.ownerKey) {
+          await tx.user.upsert({ where: {id:analysis.ownerKey}, create: {id:analysis.ownerKey, email:analysis.ownerKey+'@guest.invalid', name:'Guest session'}, update:{} });
+        }
+        const existing = await tx.analysis.findUnique({where:{id:analysis.id},select:{userId:true}});
+        if (existing && existing.userId !== (analysis.ownerKey || null)) throw new Error('Report ownership mismatch');
         // Upsert analysis
-        await prisma.analysis.upsert({
+        await tx.analysis.upsert({
           where: { id: analysis.id },
           create: {
             id: analysis.id,
+            userId: analysis.ownerKey,
             adCopy: analysis.adCopy,
             screenshotUrl: analysis.screenshotUrl,
             landingPageUrl: analysis.landingPageUrl,
@@ -270,7 +294,7 @@ export const storage = {
 
         // Save report if exists
         if (analysis.report) {
-          await prisma.report.upsert({
+          await tx.report.upsert({
             where: { analysisId: analysis.id },
             create: {
               analysisId: analysis.id,
@@ -294,7 +318,7 @@ export const storage = {
 
         // Save competitor if exists
         if (analysis.competitor) {
-          await prisma.competitor.upsert({
+          await tx.competitor.upsert({
             where: { analysisId: analysis.id },
             create: {
               analysisId: analysis.id,
@@ -307,9 +331,9 @@ export const storage = {
         }
 
         // Clear and recreate experiments
-        await prisma.experiment.deleteMany({ where: { analysisId: analysis.id } });
+        await tx.experiment.deleteMany({ where: { analysisId: analysis.id } });
         if (analysis.experiments && analysis.experiments.length > 0) {
-          await prisma.experiment.createMany({
+          await tx.experiment.createMany({
             data: analysis.experiments.map(e => ({
               analysisId: analysis.id,
               hypothesis: e.hypothesis,
@@ -325,7 +349,7 @@ export const storage = {
         // Handle Chat syncing
         if (analysis.chats && analysis.chats.length > 0) {
           for (const chat of analysis.chats) {
-            await prisma.chat.upsert({
+            await tx.chat.upsert({
               where: { id: chat.id },
               create: {
                 id: chat.id,
@@ -334,9 +358,9 @@ export const storage = {
               update: {}
             });
 
-            await prisma.chatMessage.deleteMany({ where: { chatId: chat.id } });
+            await tx.chatMessage.deleteMany({ where: { chatId: chat.id } });
             if (chat.messages && chat.messages.length > 0) {
-              await prisma.chatMessage.createMany({
+              await tx.chatMessage.createMany({
                 data: chat.messages.map(m => ({
                   chatId: chat.id,
                   role: m.role,
@@ -347,9 +371,11 @@ export const storage = {
             }
           }
         }
+        });
         return;
       } catch (err) {
-        console.error('[Storage] Failed to save analysis to database, falling back to local file:', err);
+        console.error('[Storage] Failed to save analysis to database, operation failed:', err);
+        throw new Error('Database operation failed');
       }
     }
 
@@ -363,23 +389,24 @@ export const storage = {
     writeLocalDb(local);
   },
 
-  async deleteAnalysis(id: string): Promise<void> {
+  async deleteAnalysis(id: string, ownerKey?: string): Promise<void> {
     if (prisma && isDbConfigured) {
       try {
-        await prisma.analysis.delete({ where: { id } });
+        await prisma.analysis.deleteMany({ where: { id, ...(ownerKey ? { userId: ownerKey } : {}) } });
         return;
       } catch (err) {
-        console.error(`[Storage] Failed to delete analysis ${id} from DB, falling back to local file:`, err);
+        console.error(`[Storage] Failed to delete analysis ${id} from DB, operation failed:`, err);
+        throw new Error('Database operation failed');
       }
     }
 
     const local = readLocalDb();
-    const filtered = local.filter(a => a.id !== id);
+    const filtered = local.filter(a => a.id !== id || (!!ownerKey && a.ownerKey !== ownerKey));
     writeLocalDb(filtered);
   },
 
-  async duplicateAnalysis(id: string, newId: string): Promise<LocalAnalysis | null> {
-    const source = await this.getAnalysis(id);
+  async duplicateAnalysis(id: string, newId: string, ownerKey?: string): Promise<LocalAnalysis | null> {
+    const source = await this.getAnalysis(id, ownerKey);
     if (!source) return null;
 
     const copy: LocalAnalysis = {
@@ -393,11 +420,12 @@ export const storage = {
     return copy;
   },
 
-  async addChatMessage(analysisId: string, chatId: string, role: 'user' | 'assistant', content: string): Promise<void> {
+  async addChatMessage(analysisId: string, chatId: string, role: 'user' | 'assistant', content: string, ownerKey?: string): Promise<void> {
+    if (ownerKey && !(await this.getAnalysis(analysisId, ownerKey))) throw new Error('Report not found');
     if (prisma && isDbConfigured) {
       try {
-        // Ensure Chat exists
-        await prisma.chat.upsert({
+        // Prevent a caller-supplied chat ID from attaching to a different report.
+        const chatRecord = await prisma.chat.upsert({
           where: { id: chatId },
           create: {
             id: chatId,
@@ -406,6 +434,7 @@ export const storage = {
           update: {}
         });
 
+        if (chatRecord.analysisId !== analysisId) throw new Error('Chat not found');
         // Add message
         await prisma.chatMessage.create({
           data: {
@@ -417,12 +446,13 @@ export const storage = {
         });
         return;
       } catch (err) {
-        console.error('[Storage] Failed to write chat message to database, falling back to local file:', err);
+        console.error('[Storage] Failed to write chat message to database, operation failed:', err);
+        throw new Error('Database operation failed');
       }
     }
 
     const local = readLocalDb();
-    const aIdx = local.findIndex(a => a.id === analysisId);
+    const aIdx = local.findIndex(a => a.id === analysisId && (!ownerKey || a.ownerKey === ownerKey));
     if (aIdx >= 0) {
       const analysis = local[aIdx];
       if (!analysis.chats) analysis.chats = [];
@@ -440,13 +470,13 @@ export const storage = {
     }
   },
 
-  async getStats(): Promise<{
+  async getStats(ownerKey?: string): Promise<{
     totalAnalyses: number;
     averageScore: number;
     commonIssuesCount: Record<string, number>;
     dailyUsage: Array<{ date: string; count: number }>;
   }> {
-    const list = await this.getAnalyses();
+    const list = await this.getAnalyses(ownerKey);
     const total = list.length;
     
     if (total === 0) {
